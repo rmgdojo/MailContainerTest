@@ -6,88 +6,50 @@ namespace MailContainerTest.Services
 {
     public class MailTransferService : IMailTransferService
     {
+        private readonly IMailContainerDataStore _datastore;
+
+        public MailTransferService(IMailContainerDataStore dataStore) {
+            _datastore = dataStore ?? throw new ArgumentNullException(nameof(dataStore));
+        }
         public MakeMailTransferResult MakeMailTransfer(MakeMailTransferRequest request)
         {
-            var dataStoreType = ConfigurationManager.AppSettings["DataStoreType"];
+            MailContainer sourceContainer = _datastore.GetMailContainer(request.SourceMailContainerNumber);
+            MailContainer destContainer = _datastore.GetMailContainer(request.DestinationMailContainerNumber);
 
-            MailContainer mailContainer = null;
+            // Return early if one container does not exist
+            if (sourceContainer is null || destContainer is null)
+                return new MakeMailTransferResult { Success = false };
 
-            if (dataStoreType == "Backup")
+            if (!AreContainersValid(sourceContainer, destContainer, request))
+                return new MakeMailTransferResult { Success = false };
+
+            // Capacity is assumed to be unlimited but would be good to handle cases where it goes negative
+            sourceContainer.Capacity -= request.NumberOfMailItems; 
+            destContainer.Capacity += request.NumberOfMailItems;
+
+            _datastore.UpdateMailContainer(sourceContainer);
+            _datastore.UpdateMailContainer(destContainer);
+
+            return new MakeMailTransferResult { Success = true };
+        }
+
+        private bool AreContainersValid(MailContainer sourceContainer, MailContainer destContainer, MakeMailTransferRequest request)
+        {
+            // Return early if the containers are not in a valid state
+            if (!sourceContainer.IsInValidState() || !destContainer.IsInValidState())
+                return false;
+
+            // Compare the enums by mapping it
+            AllowedMailType mailtype = (request.MailType) switch
             {
-                var mailContainerDataStore = new BackupMailContainerDataStore();
-                mailContainer = mailContainerDataStore.GetMailContainer(request.SourceMailContainerNumber);
+                MailType.SmallParcel => AllowedMailType.SmallParcel,
+                MailType.StandardLetter => AllowedMailType.StandardLetter,
+                MailType.LargeLetter => AllowedMailType.LargeLetter,
+                _ => throw new InvalidOperationException("Mail type does not exist")
+            };
 
-            } else
-            {
-                var mailContainerDataStore = new MailContainerDataStore();
-                mailContainer = mailContainerDataStore.GetMailContainer(request.SourceMailContainerNumber);
-            }
-
-            var result = new MakeMailTransferResult();
-
-            switch (request.MailType)
-            {
-                case MailType.StandardLetter:
-                    if (mailContainer == null)
-                    {
-                        result.Success = false;
-                    }
-                    else if (!mailContainer.AllowedMailType.HasFlag(AllowedMailType.StandardLetter))
-                    {
-                        result.Success = false;
-                    }
-                    break;
-
-                case MailType.LargeLetter:
-                    if (mailContainer == null)
-                    {
-                        result.Success = false;
-                    }
-                    else if (!mailContainer.AllowedMailType.HasFlag(AllowedMailType.LargeLetter))
-                    {
-                        result.Success = false;
-                    }
-                    else if (mailContainer.Capacity < request.NumberOfMailItems)
-                    {
-                        result.Success = false;
-                    }
-                    break;
-
-                case MailType.SmallParcel:
-                    if (mailContainer == null)
-                    {
-                        result.Success = false;
-                    }
-                    else if (!mailContainer.AllowedMailType.HasFlag(AllowedMailType.SmallParcel))
-                    {
-                        result.Success = false;
-
-                    }
-                    else if (mailContainer.Status != MailContainerStatus.Operational)
-                    {
-                        result.Success = false;
-                    }
-                    break;
-            }
-
-            if (result.Success)
-            {
-                mailContainer.Capacity -= request.NumberOfMailItems;
-
-                if (dataStoreType == "Backup")
-                {
-                    var mailContainerDataStore = new BackupMailContainerDataStore();
-                    mailContainerDataStore.UpdateMailContainer(mailContainer);
-
-                }
-                else
-                {
-                    var mailContainerDataStore = new MailContainerDataStore();
-                    mailContainerDataStore.UpdateMailContainer(mailContainer);
-                }
-            }
-
-            return result;
+            // Assumption is if the source does not have the type then it cant be transferred to the destination container
+            return sourceContainer.AllowedMailType.HasFlag(mailtype) && destContainer.AllowedMailType.HasFlag(mailtype);
         }
     }
 }
